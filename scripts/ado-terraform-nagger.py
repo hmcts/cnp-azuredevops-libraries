@@ -471,7 +471,47 @@ def extract_version(text, regex):
         return None
 
 
+def check_terraform_maximum_version(terraform_version, config, component):
+    terraform_maximum = config["terraform"]["terraform"].get("maximum_version")
+    terraform_minimum = config["terraform"]["terraform"].get("version")
+    if terraform_maximum:
+        selected_terraform_version = version.parse(
+            terraform_version.lstrip("v")
+        )
+        maximum_terraform_version = version.parse(str(terraform_maximum).lstrip("v"))
+        if selected_terraform_version > maximum_terraform_version:
+            log_message(
+                "error",
+                f"{component} - Detected Terraform version {terraform_version} "
+                f"is above policy maximum v{terraform_maximum}. "
+                f"Use an older Terraform version between "
+                f"{terraform_minimum} and "
+                f"{terraform_maximum}.",
+            )
+            return (
+                'error',
+                f"Detected Terraform version {terraform_version} is above "
+                f"policy maximum v{terraform_maximum}.",
+            )
+    else:
+        log_message(
+            "error",
+            f"{component} - Terraform maximum version policy is missing "
+            "from nagger-versions.yaml.",
+        )
+        return 'error', 'Terraform maximum version policy is missing.'
+    return None
+
+
 def terraform_version_checker(terraform_version, config, current_date, component):
+    maximum_check = check_terraform_maximum_version(
+        terraform_version,
+        config,
+        component,
+    )
+    if maximum_check:
+        return maximum_check
+
     # Get the date after which Terraform versions are no longer supported
     end_support_date_str = config["terraform"]["terraform"]["date_deadline"]
     end_support_date = datetime.datetime.strptime(end_support_date_str, "%Y-%m-%d").date()
@@ -513,7 +553,68 @@ def terraform_version_checker(terraform_version, config, current_date, component
     return True, 'Terraform version(s) up to date'
 
 
+def check_provider_maximum_version(provider, provider_version, config, component):
+    provider_policy = config.get("terraform_provider_maximum_versions", {})
+    provider_maximum = provider_policy.get(provider)
+
+    if provider_maximum is None:
+        if "hashicorp" in provider:
+            message = (
+                f"HashiCorp provider {provider} is not listed in "
+                "terraform_provider_maximum_versions."
+            )
+            log_message(
+                "error",
+                f"{component} - {message} Contact Platform Operations for guidance.",
+            )
+            return 'error', message
+
+        log_message(
+            "warning",
+            f"{component} - Provider {provider} is not listed in "
+            "terraform_provider_maximum_versions; no maximum version check "
+            "was applied. Contact Platform Operations to pin this dependency.",
+        )
+        return None
+    else:
+        maximum_version = provider_maximum.get("version")
+        
+        if not maximum_version:
+            message = (
+                f"Provider {provider} has no maximum version in "
+                "terraform_provider_maximum_versions."
+            )
+            log_message("error", f"{component} - {message}")
+            return 'error', message
+
+        provider_version_above_maximum = version.parse(provider_version.lstrip("v")) > version.parse(
+            str(maximum_version).lstrip("v")
+        )
+
+        if provider_version_above_maximum:
+            message = (
+                f"Provider {provider} version {provider_version} is above "
+                f"policy maximum {maximum_version}."
+            )
+            log_message(
+                "error",
+                f"{component} - {message}",
+            )
+            return 'error', message
+    return None
+
+
 def terraform_provider_checker(provider, provider_version, config, current_date, component):
+    maximum_check = check_provider_maximum_version(
+        provider,
+        provider_version,
+        config,
+        component,
+    )
+    if maximum_check:
+        alert_level, message = maximum_check
+        return alert_level, message, ''
+
     if provider in config["terraform"]:
         # Handle providers
         # Get the date after which Terraform versions are no longer supported
@@ -559,7 +660,7 @@ def terraform_provider_checker(provider, provider_version, config, current_date,
                 f"Please upgrade."
             ) 
             return 'error', message, end_support_date_str
-    return True, 'All providers up to date', ''
+    return True, 'All providers up to date, none above maximum versions', ''
 
 
 def create_working_dir_list(base_directory, system_default_working_directory, build_repo_suffix):
