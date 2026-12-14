@@ -2,6 +2,7 @@ import datetime
 import importlib.util
 import pathlib
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -109,6 +110,89 @@ class TerraformMaximumVersionTests(unittest.TestCase):
             mock.ANY,
         )
         self.assertIn("hashicorp/dummy", log_message.call_args.args[1])
+
+
+class TerraformModuleBranchTests(unittest.TestCase):
+    BRANCH = "DTSPO-31965/remove-jenkins-ptl-access"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config = {
+            "terraform_modules": {
+                "cnp-module-key-vault": {
+                    "pattern": self.BRANCH,
+                    "version": "master",
+                    "date_deadline": "2026-12-01",
+                },
+            },
+        }
+
+    def write(self, relative_path, content):
+        path = pathlib.Path(self.tmp.name) / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+    def check(self, current_date):
+        return MODULE.terraform_module_branch_checker(
+            self.tmp.name,
+            self.config,
+            current_date,
+        )
+
+    @mock.patch.object(MODULE, "log_message")
+    def test_errors_after_deadline_for_pinned_branch(self, log_message):
+        self.write(
+            "components/kv/vault.tf",
+            f'source = "git@github.com:hmcts/cnp-module-key-vault?ref={self.BRANCH}"\n',
+        )
+
+        alerts = self.check(datetime.date(2026, 12, 14))
+
+        self.assertEqual([level for level, _ in alerts], ["error"])
+        self.assertIn("components/kv/vault.tf", alerts[0][1])
+        log_message.assert_called_once_with("error", mock.ANY)
+
+    @mock.patch.object(MODULE, "log_message")
+    def test_warns_up_to_deadline(self, log_message):
+        self.write(
+            "main.tf",
+            f'source = "github.com/hmcts/cnp-module-key-vault.git?ref={self.BRANCH}"\n',
+        )
+
+        alerts = self.check(datetime.date(2026, 12, 1))
+
+        self.assertEqual([level for level, _ in alerts], ["warning"])
+        log_message.assert_called_once_with("warning", mock.ANY)
+
+    @mock.patch.object(MODULE, "log_message")
+    def test_ignores_master_other_branches_and_downloaded_modules(self, log_message):
+        self.write("main.tf", 'source = "git@github.com:hmcts/cnp-module-key-vault?ref=master"\n')
+        self.write(
+            "other.tf",
+            f'source = "git@github.com:hmcts/cnp-module-key-vault?ref={self.BRANCH}-2"\n',
+        )
+        self.write(
+            ".terraform/modules/kv/main.tf",
+            f'source = "git@github.com:hmcts/cnp-module-key-vault?ref={self.BRANCH}"\n',
+        )
+
+        self.assertEqual(self.check(datetime.date(2026, 12, 14)), [])
+        log_message.assert_not_called()
+
+    @mock.patch.object(MODULE, "log_message")
+    def test_supports_multiple_patterns(self, log_message):
+        self.config["terraform_modules"]["cnp-module-key-vault"]["pattern"] = (
+            f"{self.BRANCH}-2 | other-branch"
+        )
+        self.write(
+            "main.tf",
+            f'source = "git@github.com:hmcts/cnp-module-key-vault?ref={self.BRANCH}-2"\n',
+        )
+
+        alerts = self.check(datetime.date(2026, 12, 14))
+
+        self.assertEqual([level for level, _ in alerts], ["error"])
 
 
 if __name__ == "__main__":
