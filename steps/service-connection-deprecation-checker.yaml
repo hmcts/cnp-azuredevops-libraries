@@ -4,7 +4,7 @@ parameters:
     type: object
     default: []
   - name: kvConnectedServiceName
-    default: 'azurerm-sandbox'
+    default: 'DCD-CFT-Sandbox-WIF'
   - name: slackNotificationsEnabled
     type: string
     default: 'true'
