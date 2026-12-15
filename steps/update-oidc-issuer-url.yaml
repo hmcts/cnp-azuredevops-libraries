@@ -16,7 +16,7 @@ parameters:
     default: ''
   - name: keyvaultServiceConnection
     type: string
-    default: 'DTS-CFTPTL-INTSVC'
+    default: 'DTS-CFTPTL-INTSVC-WIF'
   - name: keyvaultName
     type: string
     default: 'cftptl-intsvc'
