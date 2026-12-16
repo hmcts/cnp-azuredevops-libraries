@@ -1,5 +1,5 @@
 parameters:
-  serviceConnection: "DCD-CFTAPPS-DEV"
+  serviceConnection: "DCD-CFTAPPS-DEV-WIF"
   registryServiceConnection: "azurerm-prod"
   acrName: "hmctsprod"
   chartName: ""
