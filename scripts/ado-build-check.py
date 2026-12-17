@@ -9,7 +9,7 @@ from typing import Any
 import requests
 
 RETRY_TIME_IN_SECONDS = 10
-DEFAULT_MAX_WAIT_SECONDS = 800
+DEFAULT_MAX_WAIT_SECONDS = 10000
 
 logger = logging.getLogger(__name__)
 
