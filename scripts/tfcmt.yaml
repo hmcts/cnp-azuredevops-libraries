@@ -1,6 +1,12 @@
 terraform:
   plan:
     disable_label: false
+    when_add_or_update_only:
+      label: "{{ .Vars.label_target }}/add-or-update"
+    when_destroy:
+      label: "{{ .Vars.label_target }}/destroy"
+    when_no_changes:
+      label: "{{ .Vars.label_target }}/no-changes"
     template: |
       {{template "plan_title" .}}
 
