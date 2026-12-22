@@ -317,6 +317,22 @@ def send_slack_message(webhook, channel, username, icon_emoji, build_origin, bui
             }
         ])
 
+    modules = message.get('terraform_modules', {})
+    for label, key in (("Error", "errors"), ("Warning", "warnings")):
+        if modules.get(key):
+            slack_data["blocks"].extend([
+                {
+                    "type": "divider"
+                },
+                {
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": f"*{label}:*\nDeprecated terraform module branch\n" + '\n'.join(modules[key])
+                    }
+                }
+            ])
+
     response = requests.post(webhook, json=slack_data)
     if response.status_code:
         return True
@@ -687,6 +703,79 @@ def create_working_dir_list(base_directory, system_default_working_directory, bu
     return working_directory, components_list
 
 
+def find_module_branch_references(search_directory, module_name, branch):
+    """
+    Find .tf files pinning a module to a deprecated branch.
+
+    .terraform is skipped because it holds modules downloaded by terraform init,
+    whose transitive pins teams cannot change from their own repository.
+
+    Returns:
+        list: Sorted paths, relative to search_directory, of the matching files.
+    """
+    pattern = re.compile(
+        rf"{re.escape(module_name)}(\.git)?(//[A-Za-z0-9_./-]+)?\?ref={re.escape(branch)}([^A-Za-z0-9._-]|$)",
+        re.MULTILINE,
+    )
+    matches = []
+    for root, dirs, files in os.walk(search_directory):
+        dirs[:] = [d for d in dirs if d not in (".terraform", ".git")]
+        for file_name in files:
+            if not file_name.endswith(".tf"):
+                continue
+            file_path = os.path.join(root, file_name)
+            try:
+                with open(file_path, "r", encoding="utf-8", errors="replace") as f:
+                    if pattern.search(f.read()):
+                        matches.append(os.path.relpath(file_path, search_directory))
+            except OSError as e:
+                logger.debug(f"Unable to read {file_path}: {e}")
+    return sorted(matches)
+
+
+def terraform_module_branch_checker(search_directory, config, current_date):
+    """
+    Check terraform code for modules pinned to deprecated branches listed under
+    terraform_modules in the deprecation map. Warns before the deadline and
+    errors once it has passed, matching the Jenkins nagger.
+
+    Returns:
+        list: (alert_level, message) tuples, one per deprecated branch found.
+    """
+    alerts = []
+    for module_name, deprecation in (config.get("terraform_modules") or {}).items():
+        patterns = deprecation["pattern"]
+        if not isinstance(patterns, list):
+            patterns = [p.strip() for p in str(patterns).split("|") if p.strip()]
+        new_ref = deprecation["version"]
+        deadline_str = str(deprecation["date_deadline"])
+        deadline = datetime.datetime.strptime(deadline_str, "%Y-%m-%d").date()
+
+        for branch in patterns:
+            files = find_module_branch_references(search_directory, module_name, branch)
+            if not files:
+                continue
+            file_list = ", ".join(files)
+            message = (
+                f"Your terraform code pins the {module_name} module to the deprecated "
+                f"{branch} branch in: {file_list}. This branch is being merged back to "
+                f"{new_ref} - please update your module source to use ?ref={new_ref}."
+            )
+            if current_date > deadline:
+                log_message(
+                    "error",
+                    f"{message} This is no longer supported after deprecation deadline {deadline_str}.",
+                )
+                alerts.append(("error", f"{message} Enforced from {deadline_str}."))
+            else:
+                log_message(
+                    "warning",
+                    f"{message} Please update before deprecation deadline {deadline_str}.",
+                )
+                alerts.append(("warning", f"{message} Please update before {deadline_str}."))
+    return alerts
+
+
 def add_error(output_warning, error_message, component, error_type=None, provider=None, end_support_date=None):
     # init error key if needed
     if 'error' not in output_warning:
@@ -749,6 +838,10 @@ def main():
         'terraform_provider': {
             'provider': {},
             'error_message': ''
+        },
+        'terraform_modules': {
+            'warnings': [],
+            'errors': []
         }
     }
     current_date = datetime.date.today()
@@ -765,6 +858,12 @@ def main():
     # load deprecation map
     deprecation_map = load_file(args.filepath, os.getenv("BUILD_REPOSITORY_URI"))
     
+    print('Checking terraform modules for deprecated branches...')
+    for alert_level, message in terraform_module_branch_checker(working_directory, deprecation_map, current_date):
+        output_warning['terraform_modules']['errors' if alert_level == 'error' else 'warnings'].append(message)
+    with open(output_file, 'w') as file:
+        json.dump(output_warning, file, indent=4)
+
     print('Analysing components...')
 
     for component in components_list:
@@ -870,7 +969,9 @@ def main():
     # only slack send if we have collated errors/warnings
     if ('error' in complete_file or
         (complete_file.get('terraform_version', {}).get('components')) or
-        (complete_file.get('terraform_provider', {}).get('provider'))):
+        (complete_file.get('terraform_provider', {}).get('provider')) or
+        (complete_file.get('terraform_modules', {}).get('warnings')) or
+        (complete_file.get('terraform_modules', {}).get('errors'))):
 
         slack_user_id = get_github_slack_user_mapping(
             get_hmcts_github_slack_user_mappings(), github_user

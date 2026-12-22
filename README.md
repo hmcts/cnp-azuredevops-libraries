@@ -156,6 +156,22 @@ Which then can be used as variable within terraform code as shown in below examp
 ```
 In terraform you can then reference this variable as `var.foo`
 
+### Terraform module branch check
+
+The Terraform nagger scans the repository's `.tf` files (excluding `.terraform`)
+for modules pinned to a deprecated branch listed under `terraform_modules` in
+`cnp-deprecation-map/nagger-versions.yaml`, matching the Jenkins nagger. Until
+`date_deadline` it logs a warning; after it the pipeline fails. `pattern` may be
+a list or `|`-separated branch names, and `version` is the ref teams should use instead.
+
+```yaml
+terraform_modules:
+  cnp-module-key-vault:
+    pattern: "DTSPO-31965/remove-jenkins-ptl-access"
+    version: "master"
+    date_deadline: "2026-12-01"
+```
+
 ### Service connection deprecation check
 
 The Terraform template checks the `serviceConnection` and, when different, the
